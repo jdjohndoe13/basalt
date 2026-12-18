@@ -43,7 +43,12 @@ public:
     /// with `err` otherwise.
     bool open(const core::FileRange& range, std::string& err, const char* projector = "qwen3vl_merger");
 
-    /// Drops the file's bytes: tensor pointers are invalid afterwards, hp() stays.  For callers that copied the weights.
+    /// Parses a projector GGUF already in memory (the caller keeps `data` alive until release()); the tensor pointers
+    /// point into it.  False with `err` otherwise.
+    bool open_memory(const void* data, size_t bytes, std::string& err, const char* projector = "qwen3vl_merger");
+
+    /// Drops the bytes: tensor pointers are invalid afterwards, hp() stays.  Frees the memory `open` read the file into;
+    /// the memory given to `open_memory` stays the caller's.  For callers that copied the weights.
     void release();
 
     const Hparams& hp() const { return hp_; }
@@ -55,9 +60,12 @@ public:
     const TensorRef* need(const std::string& name, uint32_t type, int64_t elems, std::string& err) const;
 
 private:
+    bool parse(const char* label, const char* projector, std::string& err);
+
     void* map_ = nullptr;
     platform::MappedFile mapping_;   ///< the file's view, when `map_` is one
     bool mapped_ = false;   ///< `map_` is a file mapping (else allocated memory the file was read into)
+    bool owned_ = false;    ///< `map_` is allocated memory this object frees (else a mapping or a caller's buffer)
     size_t size_ = 0;
     Hparams hp_;
     std::string projector_;

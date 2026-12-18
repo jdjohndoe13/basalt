@@ -121,6 +121,13 @@ DsModel::~DsModel() {
         core::OnDevice here(t.device);
         cudaFree(t.ptr);
     }
+    vis_mp_.reset();
+    if (vis_ram_) {
+        if (vis_ram_pinned_) cudaFreeHost(vis_ram_);
+        else platform::free_aligned(vis_ram_);
+        vis_ram_ = nullptr;
+        vis_ram_bytes_ = 0;
+    }
     if (embd_fd_ >= 0) platform::close_fd(embd_fd_);
     if (experts_fd_ >= 0) platform::close_fd(experts_fd_);
 }
@@ -176,6 +183,33 @@ bool DsModel::load(core::LoadPlan& plan, bool ple_ram, std::string& err) {
             return false;
         }
     }
+    return true;
+}
+
+bool DsModel::stage_vision(core::LoadPlan& reads, std::string& err) {
+    const uint64_t bytes = pack_.vision.bytes;
+    if (bytes == 0) return true;
+    void* mem = nullptr;
+    if (cudaHostAlloc(&mem, (size_t) bytes, cudaHostAllocPortable) == cudaSuccess) {
+        vis_ram_pinned_ = true;
+    } else {
+        (void) cudaGetLastError();
+        mem = platform::alloc_aligned((size_t) bytes, 4096);
+        if (mem == nullptr) {
+            err = "cannot allocate " + std::to_string(bytes >> 20) + " MiB for the vision projector";
+            return false;
+        }
+        vis_ram_pinned_ = false;
+    }
+    vis_ram_ = mem;
+    vis_ram_bytes_ = (size_t) bytes;
+    core::LoadItem it;
+    it.file = reads.file(pack_.vision.path);
+    it.off = pack_.vision.offset;
+    it.bytes = bytes;
+    it.host = (uint8_t*) vis_ram_;
+    it.part = "vision projector";
+    reads.add(it);
     return true;
 }
 
@@ -334,7 +368,7 @@ core::ExpertTierSpec DsModel::tier_spec(int card) const {
             if (tiers_.vision && !vision_blas().open(err)) return false;
             return prompt_host_.open(*this, 0, sessions(), tiers_.vision, err);
         };
-        s.host.bytes = [this] { return prompt_host_.bytes() + (engram_ ? engram_->ram_bytes() : 0); };
+        s.host.bytes = [this] { return prompt_host_.bytes() + (engram_ ? engram_->ram_bytes() : 0) + vis_ram_bytes_; };
     }
     s.host.set_ring = [this](int pieces, std::string& err) {
         if (pieces <= prompt_host_.ring_pieces) return true;
@@ -769,6 +803,11 @@ model::Result DsModel::plan(const model::LoadRequest& req, core::LoadPlan& reads
     req_ = nullptr;   // the request is the caller's: only the hooks above read it, through this pointer
     if (!split_ok) return {model::Status::Error, "deepseek41: " + err};
     if (!load(reads, req.ple_io == "ram", err)) return {model::Status::Error, "deepseek41: " + err};
+    // --vision: the projector is staged in host RAM in the start's one pass, so an image request never reads it from the
+    // pack again (and its bytes are read and counted with the model's)
+    if (req.vision && !pack_.vision.empty() && pack_.vision.bytes > 0) {
+        if (!stage_vision(reads, err)) return {model::Status::Error, "deepseek41: vision: " + err};
+    }
     if (!resolve_context(req.max_context, err)) return {model::Status::Error, err};
     // the first session (the drafter takes its memory with it), then the KV pool and the expert tier, sized from what it
     // leaves, opened by the first session; what those share queues its reads in the start's plan. The slots beside it are
@@ -833,6 +872,14 @@ model::Result DsModel::plan(const model::LoadRequest& req, core::LoadPlan& reads
 
 model::Result DsModel::attach(const model::LoadRequest&, std::vector<std::unique_ptr<model::ModelSession>>& sessions) {
     std::string err;
+    if (vis_ram_ != nullptr) {   // the projector's bytes are in RAM now: parse them once for every image request
+        auto mp = std::make_unique<vision::Mmproj>();
+        if (!mp->open_memory(vis_ram_, vis_ram_bytes_, err, "deepseek41v"))
+            return {model::Status::Error, "deepseek41: vision: " + err};
+        vis_mp_ = std::move(mp);
+        basalt::log::info("basalt deepseek41", "image projector: %.2f GiB staged in %s RAM, on the card per image request",
+                          (double) vis_ram_bytes_ / 1073741824.0, vis_ram_pinned_ ? "page-locked" : "ordinary");
+    }
     for (size_t c = 0; c < shared_tier_.size(); ++c) {   // a tier reserves and backs its slots on the card that runs its layers
         if (!shared_tier_[c].tier) continue;
         core::OnDevice here(card_device((int) c));

@@ -163,18 +163,24 @@ model::Result Session::encode_image(const uint8_t* data, size_t bytes, std::vect
         cudaStreamSynchronize(stream_on(0));
         vis_borrowed_ = true;
         if (t0) t0->shrink();
-        vision::Mmproj mp;
-        if (!m_.open_mmproj(mp, err)) { images_done(); return {model::Status::Error, err}; }
+        // The projector was staged in RAM at start (--vision): upload from there. A start without it (or a pack whose
+        // staged read was skipped) opens the section per request as before.
+        vision::Mmproj local;
+        const vision::Mmproj* mp = m_.staged_mmproj();
+        if (mp == nullptr) {
+            if (!m_.open_mmproj(local, err)) { images_done(); return {model::Status::Error, err}; }
+            mp = &local;
+        }
         vis_ = std::make_unique<VisionEncoder>();
-        bool loaded = vis_->init(mp, m_.vision_blas(), err);
+        bool loaded = vis_->init(*mp, m_.vision_blas(), err);
         if (!loaded && lend()) {
             vis_ = std::make_unique<VisionEncoder>();
             err.clear();
-            loaded = vis_->init(mp, m_.vision_blas(), err);
+            loaded = vis_->init(*mp, m_.vision_blas(), err);
         }
         if (!loaded) { images_done(); return {model::Status::Error, err}; }
-        vis_merge_ = mp.hp().merge;
-        vis_min_pixels_ = mp.hp().min_pixels;
+        vis_merge_ = mp->hp().merge;
+        vis_min_pixels_ = mp->hp().min_pixels;
     }
     const VisionPlan pl = plan_image(img.w, img.h, vis_merge_, vis_min_pixels_);
     bool room = vis_->reserve(pl, err) && above_floor();

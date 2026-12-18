@@ -55,7 +55,7 @@ inline void dense_f32(const DevTensor& w, const float* x, void* scratch_q8_1, fl
 class DsparkDrafter;
 
 /// The most second cards whose expert tiers a start uses (gpu-mode peer takes no more cards than the main card and these).
-constexpr int kMaxSecondCards = 4;
+constexpr int kMaxSecondCards = 7;
 
 /// The drafter's weights ride with the card that runs it (context_policy.hpp's choose_drafter_card): its scratch takes
 /// this much beside them whatever the session count.
@@ -180,6 +180,9 @@ public:
     /// Opens the image projector: the diagnostic standalone file when set, else the pack's vision section.
     /// False with `err` set when neither exists.
     bool open_mmproj(vision::Mmproj& mp, std::string& err) const;
+    /// The image projector staged in RAM at start (--vision): the image encoder uploads its weights from here per request.
+    /// Null when `--vision` was not given or the pack carries no projector (the session then opens it per request).
+    const vision::Mmproj* staged_mmproj() const { return vis_mp_.get(); }
     /// The dry run of a start (memory_plan.hpp).
     static void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p);
     /// The device bytes a card's sessions take before its expert tier opens: the tier's expert staging.
@@ -216,6 +219,8 @@ private:
 
     /// Opens the pack and allocates every dense tensor, their reads queued in `reads`.
     bool load(core::LoadPlan& reads, bool ple_ram, std::string& err);
+    /// --vision: takes the page-locked buffer for the vision/mmproj section and queues its read in the start's plan.
+    bool stage_vision(core::LoadPlan& reads, std::string& err);
 
     core::LoadPlan* planning_ = nullptr;
     CacheFormat cache_format_ = CacheFormat::Fp8;
@@ -249,6 +254,10 @@ private:
     mutable model::BatchShared batch_;
     mutable std::array<core::SharedKvPool, 2> kv_pool_;
     mutable VisionBlas vision_blas_;
+    void* vis_ram_ = nullptr;                  ///< --vision: the vision/mmproj section in host RAM, read in the start's one pass
+    size_t vis_ram_bytes_ = 0;
+    bool vis_ram_pinned_ = false;              ///< vis_ram_ is page-locked (cudaHostAlloc)
+    std::unique_ptr<vision::Mmproj> vis_mp_;   ///< the projector's parsed view of vis_ram_
     int64_t ctx_ = 0;
     uint64_t context_room_ = 0;
     static int64_t ctxp_default();

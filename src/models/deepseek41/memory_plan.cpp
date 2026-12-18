@@ -68,6 +68,7 @@ void DsModel::plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     for (const auto& [name, t] : m.pack_.tensors) c.weights += core::cuda_malloc_bytes(tensor_dev_bytes(name, t));
     if (req.ple_io == "ram" && m.pack_.engram.present) p.host.ple = m.pack_.engram.rows * (uint64_t) m.pack_.engram.row_bytes;
     p.host.ple_mode = m.pack_.engram.present ? (req.ple_io.empty() ? "direct" : req.ple_io) : "";
+    if (req.vision) p.host.pinned += m.pack_.vision.bytes;   // the projector staged in page-locked RAM at start
     const uint64_t free_w = c.free > c.weights ? c.free - c.weights : 0;
     // resolve_context(): the caches of a full context against what the weights leave
     std::vector<int> ratios;
@@ -120,7 +121,7 @@ void DsModel::plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     platform::HostMemory hm;
     t.host_available = platform::host_available_memory(hm) ? hm.pinnable : ask.host_available;
     t.host_total = std::min(platform::total_physical_memory(), hm.cgroup_limit);
-    t.host_buffers = p.host.ple;
+    t.host_buffers = p.host.ple + p.host.pinned;
     t.ram_reserve = platform::ram_reserve();
     model::TierPeers peers;   // gpu-mode peer: the second cards' blocks, each card holding the peer kernels' buffers first
     peers.cards = &req.gpus;

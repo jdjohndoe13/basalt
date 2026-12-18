@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace basalt::core::policy {
@@ -236,6 +237,8 @@ inline int uniform_peer_slots(const std::vector<uint64_t>& room, const std::vect
 /// are more cards than layers. Feasibility only falls as homes rise, so a binary search finds the best count; each count
 /// is checked exactly over every contiguous split (reach[c][i]: the first c cards can hold the first i layers). Filling
 /// each card as far as it goes is NOT enough when the cards' rooms differ: a big early block can starve a small card.
+/// Among the splits that give that best count, the one leaving the free room most even across the cards (the least sum
+/// of squared room left, (cap - used)^2) is returned, so one card does not sit nearly empty while the others are full.
 /// Reserves are in bytes. Missing entries use zero and extra entries are ignored.
 inline PeerBlocks split_by_bytes(const std::vector<uint64_t>& layer_bytes, const std::vector<uint64_t>& room,
                                  const std::vector<uint64_t>& reserves, int n_expert, int& homes) {
@@ -267,6 +270,41 @@ inline PeerBlocks split_by_bytes(const std::vector<uint64_t>& layer_bytes, const
         }
         return true;
     };
+    auto fill_balanced = [&](uint64_t h, PeerBlocks& b) {
+        // best[c][i]: the least sum of squared room left after the first c cards hold the first i layers
+        const long double inf = std::numeric_limits<long double>::infinity();
+        std::vector<std::vector<long double>> best((size_t) n + 1, std::vector<long double>((size_t) L + 1, inf));
+        std::vector<std::vector<int>> from((size_t) n + 1, std::vector<int>((size_t) L + 1, -1));
+        best[0][0] = 0;
+        for (int c = 0; c < n; ++c) {
+            const uint64_t reserve = (size_t) c < reserves.size() ? reserves[(size_t) c] : 0;
+            const uint64_t cap = room[(size_t) c] > reserve ? room[(size_t) c] - reserve : 0;
+            for (int i = 0; i < L; ++i) {
+                if (!(best[(size_t) c][(size_t) i] < inf)) continue;
+                uint64_t sum = 0;
+                for (int j = i; j < L; ++j) {   // card c takes layers [i, j]
+                    sum += layer_bytes[(size_t) j];
+                    const uint64_t used = h * sum;
+                    if (used > cap) break;
+                    const long double left = (long double) (cap - used);
+                    const long double cost = best[(size_t) c][(size_t) i] + left * left;
+                    if (cost < best[(size_t) c + 1][(size_t) j + 1]) {
+                        best[(size_t) c + 1][(size_t) j + 1] = cost;
+                        from[(size_t) c + 1][(size_t) j + 1] = i;
+                    }
+                }
+            }
+        }
+        if (!(best[(size_t) n][(size_t) L] < inf)) return false;
+        b.lo.assign((size_t) n, 0);
+        b.hi.assign((size_t) n, 0);
+        for (int c = n, i = L; c > 0; --c) {
+            b.hi[(size_t) c - 1] = i;
+            i = from[(size_t) c][(size_t) i];
+            b.lo[(size_t) c - 1] = i;
+        }
+        return true;
+    };
     homes = 0;
     PeerBlocks best = split_layers(L, n > 0 ? n : 1);
     if (n < 1 || n > L) return best;
@@ -281,6 +319,10 @@ inline PeerBlocks split_by_bytes(const std::vector<uint64_t>& layer_bytes, const
         } else {
             hi = mid - 1;
         }
+    }
+    if (homes > 0) {
+        PeerBlocks even;
+        if (fill_balanced((uint64_t) homes, even)) best = even;
     }
     return best;
 }

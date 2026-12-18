@@ -98,9 +98,10 @@ Value read_value(Cursor& c, uint32_t t, int depth = 0) {
 }  // namespace
 
 void Mmproj::release() {
-    if (map_ && !mapped_) basalt::platform::free_aligned(map_);
+    if (map_ && owned_) basalt::platform::free_aligned(map_);
     mapping_.reset();
     mapped_ = false;
+    owned_ = false;
     map_ = nullptr;
     tensors_.clear();
 }
@@ -141,7 +142,7 @@ bool Mmproj::open(const core::FileRange& range, std::string& err, const char* pr
                 if (r <= 0) break;
                 got += (size_t) r;
             }
-            if (got >= size_) { map_ = mem; mapped_ = false; }
+            if (got >= size_) { map_ = mem; mapped_ = false; owned_ = true; }
             else basalt::platform::free_aligned(mem);
         }
         if (dfd >= 0) platform::close_fd(dfd);
@@ -156,10 +157,38 @@ bool Mmproj::open(const core::FileRange& range, std::string& err, const char* pr
         mapping_ = std::move(*m);
         map_ = const_cast<uint8_t*>(mapping_.data());
         mapped_ = true;
+        owned_ = false;
     }
+    return parse(path.c_str(), projector, err);
+}
+
+bool Mmproj::open_memory(const void* data, size_t bytes, std::string& err, const char* projector) {
+    release();
+    hp_ = {};
+    projector_.clear();
+    size_ = 0;
+    err.clear();
+    if (data == nullptr || bytes < 32) {
+        err = "truncated projector";
+        return false;
+    }
+    map_ = const_cast<void*>(data);
+    mapped_ = false;
+    owned_ = false;
+    size_ = bytes;
+    return parse("the staged projector", projector, err);
+}
+
+bool Mmproj::parse(const char* label, const char* projector, std::string& err) {
+    const std::string name = label != nullptr ? label : "projector";
+    auto fail = [&](const std::string& msg) {
+        release();
+        err = msg;
+        return false;
+    };
     const uint8_t* base = (const uint8_t*) map_;
     Cursor c{base, base + size_};
-    if (c.get<uint32_t>() != 0x46554747u) return fail(path + " is not a GGUF file");
+    if (c.get<uint32_t>() != 0x46554747u) return fail(name + " is not a GGUF file");
     if (c.get<uint32_t>() != 3) return fail("unsupported GGUF version");
     const uint64_t n_tensors = c.get<uint64_t>(), n_kv = c.get<uint64_t>();
     if (!c.ok || n_kv > (uint64_t) (c.end - c.p) / 12) return fail("truncated GGUF metadata");
