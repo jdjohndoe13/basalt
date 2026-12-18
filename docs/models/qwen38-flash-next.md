@@ -33,7 +33,7 @@ Sizes are on the card. The layout, and how to build a pack: [model file](../mode
   The start's pass fills the main card first; the copy takes its RAM as the pass reads into it and is page-locked once read.
 - **Cards:** `gpu` names the cards and `gpu-mode` what they do ([GPUs](../configuration/gpus.md)); one card is the default, and the
   start warns when `gpu` is unset and more are visible.
-  - `peer` (up to four cards): the main card runs every layer; each peer holds experts the main card does not, computes their rows
+  - `peer` (up to eight cards): the main card runs every layer; each peer holds experts the main card does not, computes their rows
     in every decode window and their share of each prompt chunk, and reads a share of the layers of long prompts. Room the peer has
     left holds copies of the main card's coldest experts, so the experts the elastic KV pushes off the main card are
     already on the peer ([GPUs](../configuration/gpus.md#peer-mode)). A peer faster
